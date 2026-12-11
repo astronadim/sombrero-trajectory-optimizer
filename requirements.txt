@@ -11,3 +11,6 @@ matplotlib>=3.6
 
 # Excel I/O (for artifact export)
 openpyxl>=3.0
+
+# CMA-ES (pycma), for evolution.optimizer = "cma"
+cma>=4.0

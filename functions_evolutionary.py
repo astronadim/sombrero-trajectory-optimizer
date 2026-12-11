@@ -24,10 +24,28 @@ AU = 1.496e11  # 1 Astronomical Unit in meters
 DEBUG = False  # set True for verbose per-evaluation and per-crossover diagnostics
 GM_sun = 1.327e20  # gravitational parameter of the Sun in m^3/s^2
 
+# Step of the launch genes (C3, launch angle, mass split) relative to the network genes. The
+# v1.0.0 operator uses a tenth; with those genes free and far from their optimum that is
+# too slow to move them, so run.py may set it from evolution.ic_mutation_scale.
+IC_MUTATION_SCALE = 0.1
+
+# Network outputs: thrust angle and power throttle (the v1.0.0 two), and a third that tilts the
+# thrust angle when neuro.steering is "tilt". The crossover operators and the mutation read this;
+# run.py sets it. Functions that also run in the worker processes take it as an argument.
+N_OUTPUTS = 2
+
+# Mutation of the network genes. "multiplicative" is the v1.0.0 operator, gene += gene * N(0,
+# std): a zero never moves and the step scales with the weight, so at the std of 0.05 of the runs
+# of the second version a weight keeps its sign and mutation only rescales it. "additive": gene += rms * N(0, std), with
+# rms the root mean square of the gene's group (a layer's biases, or its weights) in that genome,
+# so small weights can change sign and zeros can move. The launch genes and the design genes stay
+# multiplicative in both modes. run.py sets it from evolution.mutation_mode.
+MUTATION_MODE = "multiplicative"
+
 
 # define neural network class
 class initialize_neural_network(nn.Module):
-    def __init__(self, n_hidden_layers, n_neuronsPerLayer, activation_function):
+    def __init__(self, n_hidden_layers, n_neuronsPerLayer, activation_function, n_outputs=2):
         super().__init__()
         activation_fn = activation_function
 
@@ -44,7 +62,7 @@ class initialize_neural_network(nn.Module):
         )
 
         self.outputLayer = nn.Sequential(
-            nn.Linear(n_neuronsPerLayer, 2)
+            nn.Linear(n_neuronsPerLayer, n_outputs)
         )
 
     def forward(self, R, true_anomaly, flight_path_angle, V_magnitude):
@@ -54,7 +72,9 @@ class initialize_neural_network(nn.Module):
         out_outputLayer = self.outputLayer(out_hiddenLayers)
 
         out_outputLayer[0] = -torch.exp(-out_outputLayer[0]**2) # activation for theta_thrust
-        out_outputLayer[1:] = 1-torch.exp(-5*out_outputLayer[1:]**2)# activation for u_PowerThrottle || NECESSITY for same input, activation function of phi must: -->0 and activation of u_P must -->1
+        out_outputLayer[1:2] = 1-torch.exp(-5*out_outputLayer[1:2]**2)# activation for u_PowerThrottle || NECESSITY for same input, activation function of phi must: -->0 and activation of u_P must -->1
+        if out_outputLayer.shape[0] > 2:
+            out_outputLayer[2:] = torch.tanh(out_outputLayer[2:])  # tilt of the steering, in (-1, 1); 0 keeps the v1.0.0 angle
 
         return out_outputLayer.detach().numpy()
 
@@ -72,7 +92,8 @@ def create_genome(C3, gamma, mu, neural_net):
     return np.array(genome)
 
 
-def initialize_individual(hidden_layers, hidden_nodes, activation_function, mu_propellantPlusPayload_interval, C3_interval, Pi_launch_angle_interval):
+def initialize_individual(hidden_layers, hidden_nodes, activation_function, mu_propellantPlusPayload_interval, C3_interval, Pi_launch_angle_interval,
+                          design_intervals=None, n_outputs=2):
     """
     Initialize a single individual for the evolutionary algorithm.
 
@@ -88,7 +109,7 @@ def initialize_individual(hidden_layers, hidden_nodes, activation_function, mu_p
         chromosome: Initialized chromosome.
     """
     # Initialize neural network using the provided class
-    NN = initialize_neural_network(n_hidden_layers=hidden_layers, n_neuronsPerLayer=hidden_nodes, activation_function=activation_function)
+    NN = initialize_neural_network(n_hidden_layers=hidden_layers, n_neuronsPerLayer=hidden_nodes, activation_function=activation_function, n_outputs=n_outputs)
 
     # Initialize spacecraft parameters: mu, C3, launch_angle
     C3 = np.random.uniform(*C3_interval)
@@ -98,11 +119,16 @@ def initialize_individual(hidden_layers, hidden_nodes, activation_function, mu_p
     # Use create_genome function to create a genome
     chromosome = create_genome(C3, launch_angle, mu_PayloadPropellantInitial, NN)
 
+    # Optional design genes appended after the network (e.g. Isp, cap), drawn uniformly within
+    # their stored-unit intervals. None draws nothing, so the v1.0.0 RNG stream is unchanged.
+    if design_intervals:
+        chromosome = np.concatenate([chromosome, [np.random.uniform(*iv) for iv in design_intervals]])
+
     return chromosome
 
 def initialize_first_gen(population_size, hidden_layers, hidden_nodes, activation_function, mu_propellantPlusPayload_interval, C3_interval, Pi_launch_angle_interval,
                          init_mode: str = "cold", warm_start_chromosome: Optional[List[float]] = None, 
-                         warm_start_mix_fraction: float = 0.5):
+                         warm_start_mix_fraction: float = 0.5, design_intervals=None, warm_ic_spread=None, n_outputs=2):
     """
     Initialize the first generation of chromosomes for the evolutionary algorithm.
 
@@ -133,7 +159,8 @@ def initialize_first_gen(population_size, hidden_layers, hidden_nodes, activatio
         warm_chromosome = np.array(warm_start_chromosome, dtype=np.float32)
         
         # Validate chromosome length
-        expected_length = _compute_expected_genome_length(hidden_layers, hidden_nodes)
+        n_design = len(design_intervals or [])
+        expected_length = _compute_expected_genome_length(hidden_layers, hidden_nodes, n_outputs) + n_design
         if len(warm_chromosome) != expected_length:
             raise ValueError(f"Warm start chromosome length {len(warm_chromosome)} does not match "
                            f"expected {expected_length} for architecture.")
@@ -149,29 +176,36 @@ def initialize_first_gen(population_size, hidden_layers, hidden_nodes, activatio
                 noise = np.random.normal(0, 0.01, size=len(noisy_chromosome))
                 # Don't add noise to first 3 params (C3, gamma, mu) to keep them valid
                 noisy_chromosome[3:] += noisy_chromosome[3:] * noise[3:]
+                if warm_ic_spread:
+                    # spread the launch genes across the warm part (not drawn when unset)
+                    noisy_chromosome[:3] *= 1 + np.random.normal(0, warm_ic_spread, size=3)
+                if n_design:
+                    # spread the design genes by 10 % so the warm part explores them too
+                    tail = noisy_chromosome[-n_design:]
+                    noisy_chromosome[-n_design:] = tail * (1 + np.random.normal(0, 0.1, size=n_design))
                 chromosomes.append(noisy_chromosome)
         
         # Fill the rest with random individuals
         for _ in range(n_cold):
             chromosome = initialize_individual(hidden_layers, hidden_nodes, activation_function,
                                               mu_propellantPlusPayload_interval, C3_interval, 
-                                              Pi_launch_angle_interval)
+                                              Pi_launch_angle_interval, design_intervals, n_outputs)
             chromosomes.append(chromosome)
     else:
         # Cold start: all random initialization
         for _ in range(population_size):
             chromosome = initialize_individual(hidden_layers, hidden_nodes, activation_function,
                                               mu_propellantPlusPayload_interval, C3_interval, 
-                                              Pi_launch_angle_interval)
+                                              Pi_launch_angle_interval, design_intervals, n_outputs)
             chromosomes.append(chromosome)
 
     return chromosomes
 
 
-def _compute_expected_genome_length(n_hidden_layers: int, n_neurons_per_layer: int) -> int:
+def _compute_expected_genome_length(n_hidden_layers: int, n_neurons_per_layer: int, n_outputs: int = 2) -> int:
     """Compute expected chromosome length for given architecture."""
     input_size = 4
-    output_size = 2
+    output_size = n_outputs
     initial_params = 3  # C3, gamma, mu
     input_layer_size = n_neurons_per_layer * (1 + input_size)
     hidden_layer_size = n_hidden_layers * n_neurons_per_layer * (1 + n_neurons_per_layer)
@@ -179,10 +213,10 @@ def _compute_expected_genome_length(n_hidden_layers: int, n_neurons_per_layer: i
     return initial_params + input_layer_size + hidden_layer_size + output_layer_size
 
 
-def load_parameters_into_nn(genome, n_hidden_layers, n_neuronsPerLayer, activation_function):
+def load_parameters_into_nn(genome, n_hidden_layers, n_neuronsPerLayer, activation_function, n_outputs=2):
     C3, gamma, mu = genome[:3]
     nn_params = genome[3:]
-    nn_model = initialize_neural_network(n_hidden_layers, n_neuronsPerLayer, activation_function)
+    nn_model = initialize_neural_network(n_hidden_layers, n_neuronsPerLayer, activation_function, n_outputs)
     
     index = 0
     for layer in nn_model.children():
@@ -199,7 +233,51 @@ def load_parameters_into_nn(genome, n_hidden_layers, n_neuronsPerLayer, activati
     
     return nn_model
 
-def evaluate_fitness(x, y, v_mag_AfterJGA, m_payload, t_200AU, fitness_settings, P_0, enable_jga=True):
+
+class NumpyController:
+    """The same controller evaluated with numpy instead of torch.
+
+    The network is called about a thousand times per trajectory with a single four-element
+    input, so torch spends most of its time on per-call overhead. This evaluates the same
+    float32 weights with the same activations; only the summation order inside the matrix
+    products and the last bit of the activations can differ, which moves the outputs by up
+    to a few 1e-6. Selected with
+    `simulation.fast_eval = true`; the v1.0.0 code path is the torch module above.
+    """
+
+    def __init__(self, nn_model):
+        acts = [m for m in nn_model.modules() if isinstance(m, nn.Tanh)]
+        linear = [m for m in nn_model.modules() if isinstance(m, nn.Linear)]
+        if len(acts) != len(linear) - 1:
+            raise NotImplementedError("the numpy controller supports the tanh activation only")
+        self.W = [l.weight.detach().numpy().astype(np.float32) for l in linear]
+        self.b = [l.bias.detach().numpy().astype(np.float32) for l in linear]
+
+    def __call__(self, R, true_anomaly, flight_path_angle, V_magnitude):
+        h = np.array([R, true_anomaly, flight_path_angle, V_magnitude], dtype=np.float32)
+        for W, b in zip(self.W[:-1], self.b[:-1]):
+            h = np.tanh(W @ h + b)
+        out = self.W[-1] @ h + self.b[-1]
+        out[0] = -np.exp(-out[0] ** 2)                         # as in initialize_neural_network.forward
+        out[1:2] = 1 - np.exp(np.float32(-5) * out[1:2] ** 2)
+        if out.shape[0] > 2:
+            out[2:] = np.tanh(out[2:])
+        return out
+
+def _payload_score(m_payload, m_EPS, fitness_settings):
+    """Stage 5: the payload over its normaliser (v1.0.0), or with a factor goal the inverse of the maturation factor that
+    delivers the goal payload on this trajectory, 1/M = (m_payload + m_EPS - goal) / (M0 m_EPS); a negative margin is scored in
+    units of the normaliser, so the score is continuous at zero."""
+    goal = fitness_settings.get('factor_goal_kg')
+    if goal is None or m_EPS is None:
+        return m_payload / fitness_settings['m_payload_target']
+    margin = m_payload + m_EPS - goal
+    if margin > 0:
+        return margin / (fitness_settings['factor_M0'] * m_EPS)
+    return margin / fitness_settings['m_payload_target']
+
+
+def evaluate_fitness(x, y, v_mag_AfterJGA, m_payload, t_200AU, fitness_settings, P_0, enable_jga=True, m_EPS=None):
     """
     Evaluate fitness of a trajectory.
     
@@ -230,6 +308,10 @@ def evaluate_fitness(x, y, v_mag_AfterJGA, m_payload, t_200AU, fitness_settings,
     R_SolarOberth_UpperBound = fitness_settings['R_SolarOberth_UpperBound']
     t_mission_target = fitness_settings['t_mission_target']
     m_payload_target = fitness_settings['m_payload_target']
+    oberth_shape = fitness_settings.get('oberth_shape', 'peaked')
+    if oberth_shape not in ('peaked', 'flat'):
+        raise ValueError(f"unknown oberth_shape {oberth_shape!r}")
+    flat = oberth_shape == 'flat'
 
     R = np.sqrt(x**2 + y**2) / AU
     v_escape_heliocentric_from_JupiterOrbit = np.sqrt(2 * GM_sun / (5.2 * AU))
@@ -252,16 +334,22 @@ def evaluate_fitness(x, y, v_mag_AfterJGA, m_payload, t_200AU, fitness_settings,
         R_max = np.max(R[R_min_index:])
 
         # Evolution Stage 1: Solar Oberth Maneuver (same for both JGA and no-JGA)
-        if R_min < R_SolarOBerth_Design:
+        if flat and R_SolarOBerth_Design <= R_min < R_SolarOberth_UpperBound:
+            fitness_score_SolarOberth = 1.0    # anywhere in the band: the design perihelion is a floor
+        elif R_min < R_SolarOBerth_Design:
             fitness_score_SolarOberth = np.exp(-1000 * (R_min - R_SolarOBerth_Design)**2)
         else:
             fitness_score_SolarOberth = np.exp(-50 * (R_min - R_SolarOBerth_Design)**2)
         fitness_score += fitness_score_SolarOberth
 
+        # the later stages need the perihelion inside the band; the flat shape's floor is the design perihelion
+        in_band = ((R_SolarOBerth_Design <= R_min < R_SolarOberth_UpperBound) if flat
+                   else (R_SolarOberth_LowerBound < R_min < R_SolarOberth_UpperBound))
+
         if enable_jga:
             # ===== JGA ENABLED PATH =====
             # Evolution Stage 2: Approaching Jupiter
-            if R_SolarOberth_LowerBound < R_min < R_SolarOberth_UpperBound:
+            if in_band:
                 
                 if R_max < 5.2 * (1 - 1e-12):  # tolerant threshold: R_max lands on 5.2 only to within the event root-finding tolerance when integration stops at the Jupiter-distance event
                     fitness_score_ApproachJupiter = R_max / 5.2
@@ -291,13 +379,13 @@ def evaluate_fitness(x, y, v_mag_AfterJGA, m_payload, t_200AU, fitness_settings,
 
                             # Evolution Stage 5: Maximize Payload Mass
                             if t_200AU <= 1.02 * t_mission_target:
-                                fitness_score_Payload = m_payload / m_payload_target
+                                fitness_score_Payload = _payload_score(m_payload, m_EPS, fitness_settings)
                                 fitness_score += fitness_score_Payload
         else:
             # ===== JGA DISABLED PATH =====
             # Still approach Jupiter, but without gravity assist rotation
             # Stage 2: Approaching Jupiter (same as JGA case)
-            if R_SolarOberth_LowerBound < R_min < R_SolarOberth_UpperBound:
+            if in_band:
                 
                 if R_max < 5.2 * (1 - 1e-12):  # tolerant threshold: R_max lands on 5.2 only to within the event root-finding tolerance when integration stops at the Jupiter-distance event
                     fitness_score_ApproachJupiter = R_max / 5.2
@@ -327,7 +415,7 @@ def evaluate_fitness(x, y, v_mag_AfterJGA, m_payload, t_200AU, fitness_settings,
                             
                             # Stage 5: Payload (only if reasonable time to 200AU)
                             if t_200AU <= 1 * t_mission_target:
-                                fitness_score_Payload = m_payload / m_payload_target
+                                fitness_score_Payload = _payload_score(m_payload, m_EPS, fitness_settings)
                                 fitness_score += fitness_score_Payload
                     else:
                         # Not hyperbolic - partial score
@@ -358,7 +446,7 @@ def one_point_crossover(parent1_genome, parent2_genome, n_hidden_layers, n_neuro
     assert len(parent1_genome) == len(parent2_genome), "Genomes must be of the same length"
     
     input_size = 4  # fixed input size as per the neural network definition
-    output_size = 2  # fixed output size as per the neural network definition
+    output_size = N_OUTPUTS  # two outputs, three with steering "tilt"
 
     # Compute the size of each node's parameters (1 bias + input_size weights for input layer, 
     # 1 bias + n_neuronsPerLayer weights for hidden layers, 1 bias + n_neuronsPerLayer weights for output layer)
@@ -375,7 +463,7 @@ def one_point_crossover(parent1_genome, parent2_genome, n_hidden_layers, n_neuro
 
     total_genome_length = input_layer_size + hidden_layer_size + output_layer_size
 
-    assert len(parent1_genome) == total_genome_length + genome_start_index, "Genome length does not match the expected length"
+    assert len(parent1_genome) >= total_genome_length + genome_start_index, "Genome length does not match the expected length"
 
     # Determine the valid crossover points
     possible_crossover_points = []
@@ -417,7 +505,7 @@ def uniform_crossover(parent1_genome, parent2_genome, n_hidden_layers, n_neurons
     assert len(parent1_genome) == len(parent2_genome), "Genomes must be of the same length"
     
     input_size = 4  # fixed input size as per the neural network definition
-    output_size = 2  # fixed output size as per the neural network definition
+    output_size = N_OUTPUTS  # two outputs, three with steering "tilt"
 
     # Compute the size of each node's parameters (1 bias + input_size weights for input layer, 
     # 1 bias + n_neuronsPerLayer weights for hidden layers, 1 bias + n_neuronsPerLayer weights for output layer)
@@ -434,7 +522,7 @@ def uniform_crossover(parent1_genome, parent2_genome, n_hidden_layers, n_neurons
 
     total_genome_length = input_layer_size + hidden_layer_size + output_layer_size
 
-    assert len(parent1_genome) == total_genome_length + genome_start_index, "Genome length does not match the expected length"
+    assert len(parent1_genome) >= total_genome_length + genome_start_index, "Genome length does not match the expected length"
 
     # Initialize the child genomes with the initial parameters
     child1_genome = np.empty_like(parent1_genome)
@@ -482,6 +570,13 @@ def uniform_crossover(parent1_genome, parent2_genome, n_hidden_layers, n_neurons
             child2_genome[current_index:current_index + output_node_size] = parent1_genome[current_index:current_index + output_node_size]
         current_index += output_node_size
 
+    # design genes appended after the network, one decision each
+    for i in range(current_index, len(parent1_genome)):
+        if np.random.rand() > 0.5:
+            child1_genome[i], child2_genome[i] = parent1_genome[i], parent2_genome[i]
+        else:
+            child1_genome[i], child2_genome[i] = parent2_genome[i], parent1_genome[i]
+
     return child1_genome, child2_genome
 
 def node_crossover(parent1_genome, parent2_genome, n_hidden_layers, n_neuronsPerLayer):
@@ -489,7 +584,7 @@ def node_crossover(parent1_genome, parent2_genome, n_hidden_layers, n_neuronsPer
     assert len(parent1_genome) == len(parent2_genome), "Genomes must be of the same length"
     
     input_size = 4  # fixed input size as per the neural network definition
-    output_size = 2  # fixed output size as per the neural network definition
+    output_size = N_OUTPUTS  # two outputs, three with steering "tilt"
 
     # Compute the size of each node's parameters
     input_node_size = 1 + input_size
@@ -505,7 +600,7 @@ def node_crossover(parent1_genome, parent2_genome, n_hidden_layers, n_neuronsPer
 
     total_genome_length = input_layer_size + hidden_layer_size + output_layer_size
 
-    assert len(parent1_genome) == total_genome_length + genome_start_index, "Genome length does not match the expected length"
+    assert len(parent1_genome) >= total_genome_length + genome_start_index, "Genome length does not match the expected length"
 
     # Calculate the indices where each node starts
     node_indices = [0, 1, 2]  # Start indices for C3, gamma, mu
@@ -526,6 +621,9 @@ def node_crossover(parent1_genome, parent2_genome, n_hidden_layers, n_neuronsPer
     for _ in range(output_size):
         node_indices.append(current_index)
         current_index += output_node_size
+
+    # design genes appended after the network are nodes of their own
+    node_indices.extend(range(current_index, len(parent1_genome)))
 
     # Choose random start and end nodes for the crossover
     start_node = np.random.randint(0, len(node_indices))
@@ -550,7 +648,7 @@ def arithmetic_crossover(parent1_genome, parent2_genome, n_hidden_layers, n_neur
     assert len(parent1_genome) == len(parent2_genome), "Genomes must be of the same length"
 
     input_size = 4  # fixed input size as per the neural network definition
-    output_size = 2  # fixed output size as per the neural network definition
+    output_size = N_OUTPUTS  # two outputs, three with steering "tilt"
 
     # Compute the size of each node's parameters (1 bias + input_size weights for input layer, 
     # 1 bias + n_neuronsPerLayer weights for hidden layers, 1 bias + n_neuronsPerLayer weights for output layer)
@@ -568,7 +666,7 @@ def arithmetic_crossover(parent1_genome, parent2_genome, n_hidden_layers, n_neur
     total_genome_length = genome_start_index + input_layer_size + hidden_layer_size + output_layer_size
 
     if DEBUG: print(f"genome_start_index: {genome_start_index}, input_layer_size: {input_layer_size}, hidden_layer_size: {hidden_layer_size}, output_layer_size: {output_layer_size}, total_genome_length: {total_genome_length}, len(parent1_genome): {len(parent1_genome)}")
-    assert len(parent1_genome) == total_genome_length, "Genome length does not match the expected length"
+    assert len(parent1_genome) >= total_genome_length, "Genome length does not match the expected length"
 
     # Calculate the indices where each node starts
     node_indices = [0, 1, 2]  # Start indices for C3, gamma, mu
@@ -611,7 +709,17 @@ def arithmetic_crossover(parent1_genome, parent2_genome, n_hidden_layers, n_neur
     return child1_genome, child2_genome
 
 
-def mutate_genome(genome, mutation_rate, mutation_std_dev):
+def _network_groups(n_hidden_layers, n_neurons, n_outputs):
+    """(start, end) of each layer's biases and of its weights in the genome, in genome order."""
+    groups, i = [], 3
+    for n_in, n_out in ([(4, n_neurons)] + [(n_neurons, n_neurons)] * n_hidden_layers
+                        + [(n_neurons, n_outputs)]):
+        groups += [(i, i + n_out), (i + n_out, i + n_out + n_out * n_in)]
+        i += n_out + n_out * n_in
+    return groups
+
+
+def mutate_genome(genome, mutation_rate, mutation_std_dev, n_hidden_layers=None, n_neurons=None):
     """
     Apply Gaussian mutation to the genome.
 
@@ -619,18 +727,34 @@ def mutate_genome(genome, mutation_rate, mutation_std_dev):
         genome (np.array): The genome to be mutated.
         mutation_rate (float): Probability of each gene being mutated.
         mutation_std_dev (float): Standard deviation for the percentage Gaussian mutation.
+        n_hidden_layers, n_neurons: the network layout, needed by the additive mode only.
 
     Returns:
         np.array: The mutated genome.
     """
     mutated_genome = genome.copy()
+    scale = None
+    if MUTATION_MODE == "additive":
+        # absolute step per network gene; zero marks the genes that stay multiplicative
+        scale = np.zeros(len(mutated_genome))
+        for a, b in _network_groups(n_hidden_layers, n_neurons, N_OUTPUTS):
+            rms = float(np.sqrt(np.mean(np.square(np.asarray(genome[a:b], dtype=float)))))
+            scale[a:b] = rms if rms > 0 else 1e-3
+    elif MUTATION_MODE != "multiplicative":
+        raise ValueError(f"unknown mutation mode {MUTATION_MODE!r}")
     for i in range(len(mutated_genome)):
         if np.random.rand() < mutation_rate:
             # initial-condition genes (0-2) get a 10x smaller mutation; use a local
             # std so the reduction does not leak into the remaining genes
-            std = mutation_std_dev / 10 if i in [0, 1, 2] else mutation_std_dev
+            # the v1.0.0 division is kept exactly at the default scale (x/10 and x*0.1 can
+            # differ in the last bit)
+            ic_std = mutation_std_dev / 10 if IC_MUTATION_SCALE == 0.1 else mutation_std_dev * IC_MUTATION_SCALE
+            std = ic_std if i in [0, 1, 2] else mutation_std_dev
             mutation = np.random.normal(0, std)
-            mutated_genome[i] += mutated_genome[i] * mutation
+            if scale is not None and scale[i] > 0:
+                mutated_genome[i] += scale[i] * mutation
+            else:
+                mutated_genome[i] += mutated_genome[i] * mutation
     return mutated_genome
 
 def tournament_selection(chromosomes, generation_fitness_scores, n_hidden_layers, n_neuronsPerLayer, mutation_rate, mutation_std_dev):
@@ -703,7 +827,7 @@ def tournament_selection(chromosomes, generation_fitness_scores, n_hidden_layers
         child1, _ = crossover_method(fitter, unfitter, n_hidden_layers, n_neuronsPerLayer)
 
         # Apply mutation to the child genome
-        child1 = mutate_genome(child1, mutation_rate, mutation_std_dev)
+        child1 = mutate_genome(child1, mutation_rate, mutation_std_dev, n_hidden_layers, n_neuronsPerLayer)
 
         next_generation.append(child1)
 
