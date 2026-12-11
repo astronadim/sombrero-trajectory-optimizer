@@ -1,8 +1,7 @@
 cff-version: 1.2.0
 title: "SOMBRERO: Solar Oberth Maneuver By Realisation of EvolutionaRy Optimisation"
 message: >-
-  If you use this software, please cite the accompanying paper
-  (preferred) and/or the software repository.
+  If you use this software, please cite the accompanying paper.
 type: software
 license: MIT
 version: 2.0.0

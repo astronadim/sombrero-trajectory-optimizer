@@ -10,7 +10,7 @@ This code accompanies the paper:
 > ton-class payload feasibility for interstellar-precursor missions.*
 > Preprint, [arXiv:2608.11113](https://arxiv.org/abs/2608.11113).
 
-**For scientific results and conclusions, cite the paper (see [Citation](#citation)).**
+**If you use the code, the method or the results, please cite the paper (see [Citation](#citation)).**
 
 Release v2.0.0 adds the code, configurations, optimized designs and run records behind the second version of the paper (arXiv:2608.11113v2). The reference trajectories of the first version (arXiv:2608.11113v1, release v1.0.0) remain in the repository and can still be reproduced.
 
@@ -112,7 +112,7 @@ docs/reproducibility_scope.md   # Reproducibility scope and limitations
 
 ## Citation
 
-For results and conclusions, cite the paper:
+If you use the code, the method or the results, please cite the paper:
 
 ```bibtex
 @misc{maraqten2026sombrero,
@@ -125,19 +125,7 @@ For results and conclusions, cite the paper:
 }
 ```
 
-If you reuse or extend the code, also cite the software:
-
-```bibtex
-@software{maraqten2026sombrero_code,
-  author  = {Maraqten, Nadim and van Lynden, Willem and {G{\'o}mez de Olea Ballester}, Carlos and Herdrich, Georg and Hein, Andreas M.},
-  title   = {SOMBRERO: Solar Oberth Maneuver By Realisation of EvolutionaRy Optimisation},
-  year    = {2026},
-  version = {2.0.0},
-  url     = {https://github.com/astronadim/sombrero-trajectory-optimizer}
-}
-```
-
-`CITATION.cff` carries the same metadata; GitHub's *Cite this repository* button returns the paper.
+Please also name the release you used (for example, v2.0.0). `CITATION.cff` carries the same reference, and GitHub's *Cite this repository* button returns it.
 
 ---
 
