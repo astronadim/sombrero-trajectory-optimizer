@@ -5,13 +5,13 @@ message: >-
   (preferred) and/or the software repository.
 type: software
 license: MIT
-version: 1.0.0
-date-released: "2026-08-10"
+version: 2.0.0
+date-released: "2026-12-11"
 repository-code: "https://github.com/astronadim/sombrero-trajectory-optimizer"
 authors:
   - family-names: Maraqten
     given-names: Nadim
-    affiliation: "University of Stuttgart, Institute of Space Systems"
+    affiliation: "University of Stuttgart, Institute of Space Systems; Initiative for Interstellar Studies"
     orcid: "https://orcid.org/0009-0008-4080-6304"
   - family-names: van Lynden
     given-names: Willem
@@ -19,11 +19,14 @@ authors:
     orcid: "https://orcid.org/0009-0000-4350-0804"
   - family-names: Gómez de Olea Ballester
     given-names: Carlos
-    affiliation: "Initiative for Interstellar Studies"
+    affiliation: "Imperial College London; Initiative for Interstellar Studies"
     orcid: "https://orcid.org/0009-0007-3343-2001"
+  - family-names: Herdrich
+    given-names: Georg
+    affiliation: "University of Stuttgart, Institute of Space Systems"
   - family-names: Hein
     given-names: Andreas M.
-    affiliation: "University of Luxembourg"
+    affiliation: "University of Luxembourg, Interdisciplinary Centre for Security, Reliability and Trust (SnT); Initiative for Interstellar Studies"
     orcid: "https://orcid.org/0000-0003-1763-6892"
 keywords:
   - solar electric propulsion
@@ -45,7 +48,11 @@ preferred-citation:
       given-names: Willem
     - family-names: Gómez de Olea Ballester
       given-names: Carlos
+    - family-names: Herdrich
+      given-names: Georg
     - family-names: Hein
       given-names: Andreas M.
   year: 2026
-  status: in-preparation
+  status: preprint
+  doi: 10.48550/arXiv.2608.11113
+  url: "https://arxiv.org/abs/2608.11113"
