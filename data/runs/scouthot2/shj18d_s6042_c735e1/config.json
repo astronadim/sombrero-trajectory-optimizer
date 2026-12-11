@@ -1,0 +1,97 @@
+{
+  "simulation": {
+    "total_simulation_time_thrust_phase": 141912000,
+    "rtol": 0.0001,
+    "atol": 0.0001,
+    "enable_jga": true,
+    "fast_eval": true,
+    "refine_tol": 1e-07,
+    "guard_m_proppay_kg": 10.0,
+    "guard_mu_proppay": 0.0
+  },
+  "neuro": {
+    "activation_name": "tanh",
+    "n_hidden_layers": 0,
+    "n_neurons_per_layer": 20,
+    "steering": "tilt"
+  },
+  "evolution": {
+    "population_size": 32,
+    "generations": 9000,
+    "mutation_rate": 0.05,
+    "mutation_std_dev": 0.05,
+    "seed": 6042,
+    "n_workers": null,
+    "ic_mutation_scale": 1.0,
+    "warm_ic_spread": 0.1,
+    "mutation_mode": "additive",
+    "cache_copies": true,
+    "max_simulations": 20000,
+    "optimizer": "cma",
+    "cma_popsize": 32,
+    "cma_sigma0": 0.1,
+    "log_population": true
+  },
+  "init": {
+    "init_mode": "warm",
+    "warm_start_chromosome_path": null,
+    "warm_start_mix_fraction": 0.75
+  },
+  "initial_conditions": {
+    "fix_C3": false,
+    "fixed_C3": 10.0,
+    "fix_launch_angle": false,
+    "fixed_launch_angle_rad": 0.0,
+    "fix_mu": false,
+    "fixed_mu": 0.45
+  },
+  "electric_propulsion": {
+    "Isp": 6000.0,
+    "efficiency": 0.75,
+    "power_cap_ratio": 4.0,
+    "alpha_model": "peak",
+    "alpha_array_ref": 112.0,
+    "alpha_ppu_ref": 555.5555555555555,
+    "technology_factor": 9.0,
+    "kappa_outside": 2.0,
+    "free_Isp": true,
+    "Isp_bounds": [
+      3000.0,
+      10000.0
+    ],
+    "free_cap": true,
+    "cap_bounds": [
+      1.0,
+      6.1
+    ]
+  },
+  "launch_intervals": {
+    "C3_interval": [
+      0.0,
+      25.0
+    ],
+    "launch_angle_interval_deg": [
+      0.0,
+      -10.0
+    ],
+    "mu_propellant_plus_payload_interval": [
+      0.2,
+      0.62
+    ]
+  },
+  "fitness": {
+    "R_SolarOBerth_Design": 0.2,
+    "R_SolarOberth_LowerBound": 0.25,
+    "R_SolarOberth_UpperBound": 0.7,
+    "t_mission_target": 567721224,
+    "m_payload_target": 1000.0,
+    "oberth_shape": "flat",
+    "factor_goal_kg": 1000.0
+  },
+  "output": {
+    "output_dir": "outputs",
+    "save_plots": false,
+    "save_excel": true,
+    "run_id": "shj18d_s6042_c735e1"
+  }
+}
